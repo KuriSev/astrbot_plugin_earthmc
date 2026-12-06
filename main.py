@@ -1,5 +1,5 @@
 """
-AstrBot 插件：EarthMC 服务器信息查询 v1.15.1
+AstrBot 插件：EarthMC 服务器信息查询 v3.1.0
 /em 命令 · LLM Agent 工具 · 自动监控 · 销城评估 · 全服扫描 · 地图截图
 """
 from astrbot.api.event import filter, AstrMessageEvent
@@ -25,6 +25,7 @@ from .commands.wp import WpMixin
 from .webapi import WebAPIMixin
 from .tools import TownTool, NationTool, PlayerTool, LocationTool, VotePartyTool
 from .features.mcmmo import McMMOTopTool
+from .features.risk import configure as risk_configure
 from .features.watch import WatchManager
 from .features.ruins_watch import RuinsWatchManager, RuinsChecker
 from .features.market import MarketManager, set_market_manager
@@ -43,6 +44,13 @@ class EarthMCPlugin(
             http_timeout=config.get("http_timeout", 10000),
             api_key=config.get("api_key", ""),
         )
+
+        # 每日结算点（UTC+8 时）：服务器按本地时间固定「新的一天」，
+        # 夏令时/冬令时切换后对应 UTC 时刻会整体平移 1 小时
+        boundary_utc = risk_configure(config.get("day_boundary_hour", 19))
+        logger.info(
+            f"[EarthMC] 每日结算点：UTC {boundary_utc:02d}:00"
+            f"（UTC+8 {(boundary_utc + 8) % 24:02d}:00）")
 
         watch_interval_ms = config.get("watch_interval", 20000)
 

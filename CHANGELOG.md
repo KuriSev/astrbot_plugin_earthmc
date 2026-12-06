@@ -1,5 +1,19 @@
 # Changelog
 
+## v3.1.0
+
+### 新增
+- **`day_boundary_hour` 配置项**：EarthMC 的「新的一天」按服务器本地时间固定，**夏令时/冬令时切换后对应的 UTC 时刻会整体平移 1 小时**；此前结算点写死在代码里（UTC 10:00 = UTC+8 18:00），现改为可配置（UTC+8 时，默认 `19`），变废墟 / 转让城主 / 每日推送的时间随之重算。非法值（越界或非整数）沿用当前生效值并打 WARNING；改完需重载插件生效
+
+### 变更
+- **默认结算点改为 UTC+8 19:00（UTC 11:00）**：11 月夏令时结束后服务器把「新的一天」推后一小时（官方公告 *Adjusted the new day time to happen an hour later due to the recent daylight savings time transition*）。2026-12-06 全量扫描 75 个已废墟城镇，**57 个恰好落在 UTC+8 19:00**（此前统计是 18:00）。次年夏令时开始若恢复 18:00，把 `day_boundary_hour` 改回 `18` 即可
+
+## v3.0.1
+
+### 修复
+- **滚动上线期偶发 401**：实测同一 key 的 `GET /`、`GET /online` 会随机返回 `No API key specified`（落到尚未更新校验逻辑的边缘节点），而 `POST` 稳定。现对「已带 key 却报未携带 key」的 401 做 3 次快速重试（0.25s/0.5s），只有重试耗尽才判定 key 无效；`/em test` 遇到这种情况显示「无法确认」而不是「key 无效」
+- **官方认证方式变更导致所有请求 401**：EarthMC 自 2026-11-19 起只接受 `Authorization: Bearer <key>` 请求头（11-12 ~ 11-19 的过渡期曾在 POST 端点兼容请求体 `key` 字段）。插件此前发送 `X-API-Key` 头（服务端从未识别）、mcMMO 又把 key 放请求体，切换后查询、监控、废墟推送会全部失败。现统一改为 Bearer 头，并从请求体中移除 `key`（实测旧写法返回 `No API key specified. You must specify an API key through headers.`）
+
 ## v3.0.0
 
 ### 破坏性变更

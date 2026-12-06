@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
+from astrbot.api import logger
 from astrbot.core.agent.tool import FunctionTool
 from astrbot.core.astr_agent_context import AstrAgentContext
 
@@ -33,14 +34,38 @@ def fmt_cn(ms: int | None) -> str:
     return datetime.fromtimestamp(ms / 1000, tz=_TZ_CN).strftime("%Y-%m-%d %H:%M")
 
 
-# EarthMC 每日结算在 UTC 10:00 = UTC+8 18:00。
-# 依据：/towns 的 timestamps.ruinedAt 统计，69 个已废墟城镇中 45 个恰好落在这个点，
-# 其余为建国/删国等非自然结算造成的散点。
-DAY_BOUNDARY_HOUR_UTC = 10
+# 每日结算点（EarthMC 的「新的一天」）：默认 UTC 11:00 = UTC+8 19:00。
+# 夏令时/冬令时切换会整体平移 1 小时，可由配置 day_boundary_hour 覆盖，见 configure()。
+DAY_BOUNDARY_HOUR_UTC = 11
+
+
+def configure(day_boundary_hour_cn: int | None = None) -> int:
+    """按配置（UTC+8 时）覆盖每日结算点，返回生效的 UTC 小时。
+
+    默认 19（UTC+8）= 11（UTC）。非法值不抛异常，沿用当前生效值并告警。
+    """
+    global DAY_BOUNDARY_HOUR_UTC
+    if day_boundary_hour_cn is None:
+        return DAY_BOUNDARY_HOUR_UTC
+    try:
+        hour_cn = int(day_boundary_hour_cn)
+    except (TypeError, ValueError):
+        logger.warning(
+            f"[EarthMC] day_boundary_hour 不是整数（{day_boundary_hour_cn!r}），"
+            f"沿用 UTC {DAY_BOUNDARY_HOUR_UTC:02d}:00")
+        return DAY_BOUNDARY_HOUR_UTC
+    if not 0 <= hour_cn <= 23:
+        logger.warning(
+            f"[EarthMC] day_boundary_hour 越界（{hour_cn}），"
+            f"沿用 UTC {DAY_BOUNDARY_HOUR_UTC:02d}:00")
+        return DAY_BOUNDARY_HOUR_UTC
+    DAY_BOUNDARY_HOUR_UTC = (hour_cn - 8) % 24
+    return DAY_BOUNDARY_HOUR_UTC
 
 
 def next_day_boundary(ts_ms: int) -> int:
-    """返回第一个 >= ts_ms 的每日结算时刻（UTC 10:00 = UTC+8 18:00）；正好整点时返回自身。"""
+    """返回第一个 >= ts_ms 的每日结算时刻（默认 UTC 11:00 = UTC+8 19:00，
+    可由配置 day_boundary_hour 调整）；正好整点时返回自身。"""
     dt = datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc)
     boundary = dt.replace(hour=DAY_BOUNDARY_HOUR_UTC, minute=0, second=0, microsecond=0)
     if dt > boundary:
@@ -78,7 +103,8 @@ class RuinsEstimate:
 
 
 def analyze_ruins(town: dict, p_map: dict[str, dict], now_ms: int) -> RuinsEstimate:
-    """按每日结算点（UTC 10:00 = UTC+8 18:00）计算变废墟时间与城主分支。
+    """按每日结算点（默认 UTC 11:00 = UTC+8 19:00，可由配置 day_boundary_hour 调整）
+    计算变废墟时间与城主分支。
 
     规则：`/players` 查不到的居民一律视为 inactive，不参与 max(lastOnline)。
     """

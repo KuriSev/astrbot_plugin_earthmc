@@ -2,6 +2,7 @@
 EarthMC 插件 — 基础设施
 HTTP 请求、缓存、格式化工具
 """
+import asyncio
 import time as _time
 from datetime import datetime
 
@@ -38,6 +39,13 @@ _API_KEY = ""
 _key_missing_logged = False
 _auth_failed_at = 0.0          # 最近一次 401/403 的时间戳
 _AUTH_ERROR_TTL = 300.0        # 5 分钟内视为 key 仍然无效
+
+# 官方边缘节点滚动上线 Bearer 校验期间，部分节点会误回
+# 「No API key specified. You must specify an API key through headers.」
+# 此时请求实际带着 key，重试即可命中已更新的节点。
+_TRANSIENT_401 = "no api key specified"
+_AUTH_RETRIES = 3
+_AUTH_RETRY_DELAY = 0.25       # 秒，逐次递增（0.25 / 0.5）
 
 
 def auth_error_active() -> bool:
@@ -79,8 +87,12 @@ def _ensure_key() -> bool:
 
 
 def _headers() -> dict | None:
-    """已配置 API key 时返回请求头，否则 None。"""
-    return {"X-API-Key": _API_KEY} if _API_KEY else None
+    """已配置 API key 时返回请求头，否则 None。
+
+    官方自 2026-11-19 起只接受 `Authorization: Bearer <key>`，
+    原有的 `X-API-Key` 头与请求体 `key` 字段均已失效（实测均返回 401）。
+    """
+    return {"Authorization": f"Bearer {_API_KEY}"} if _API_KEY else None
 
 
 def _key_hint() -> str:
@@ -88,11 +100,6 @@ def _key_hint() -> str:
     if not _API_KEY:
         return "未配置 API key"
     return f"已发送 key {_API_KEY[:4]}…{_API_KEY[-4:]} (len={len(_API_KEY)})"
-
-
-def get_api_key() -> str:
-    """返回当前配置的 API key（用于放入请求体，如 /mcmmo-top 的 key 字段）。"""
-    return _API_KEY
 
 
 async def _get_session() -> aiohttp.ClientSession:
@@ -109,6 +116,30 @@ async def close_session():
         _session = None
 
 
+async def _request(method: str, path: str,
+                   body: dict | None = None) -> tuple[int, object, str]:
+    """发一次请求，返回 (状态码, JSON, 响应原文)。
+
+    带 key 却收到「No API key specified」的 401 时重试：官方多个边缘节点
+    滚动上线 Bearer 校验期间，同一请求会随机落到尚未更新的节点上。
+    """
+    session = await _get_session()
+    text = ""
+    for attempt in range(_AUTH_RETRIES):
+        async with session.request(method, f"{BASE_URL}{path}",
+                                   json=body, headers=_headers()) as resp:
+            if resp.status < 400:
+                return resp.status, await resp.json(content_type=None), ""
+            text = (await resp.text())[:200]
+            transient = (resp.status == 401 and _TRANSIENT_401 in text.lower()
+                         and attempt + 1 < _AUTH_RETRIES)
+            if transient:
+                await asyncio.sleep(_AUTH_RETRY_DELAY * (attempt + 1))
+                continue
+            return resp.status, None, text
+    return 401, None, text
+
+
 async def get(path: str, *, force: bool = False) -> dict | list | None:
     """带缓存的 GET 请求。force=True 跳过缓存（watch 用）。"""
     if not _ensure_key():
@@ -120,31 +151,27 @@ async def get(path: str, *, force: bool = False) -> dict | list | None:
             if _time.time() - ts < CACHE_TTL:
                 return data
     try:
-        session = await _get_session()
-        async with session.get(f"{BASE_URL}{path}", headers=_headers()) as resp:
-            if resp.status in (401, 403):
-                first = _note_auth_error()
-                text = await resp.text()
-                if first:
-                    logger.error(
-                        f"[EarthMC] GET {path} → HTTP {resp.status}"
-                        f"（{text[:120].strip()}）：API key 无效或未生效，"
-                        "请在插件配置更新 api_key（游戏内 /api key create）后重载"
-                    )
-                else:
-                    logger.debug(
-                        f"[EarthMC] GET {path} → HTTP {resp.status}：key 仍然无效"
-                    )
-                return None
-            if resp.status >= 400:
-                text = await resp.text()
-                logger.warning(f"[EarthMC] GET {path} → HTTP {resp.status}: {text[:100]} "
-                               f"({_key_hint()})")
-                return None
-            data = await resp.json(content_type=None)
-            _note_auth_ok()
-            _cache[path] = (data, _time.time())
-            return data
+        status, data, text = await _request("GET", path)
+        if status in (401, 403):
+            first = _note_auth_error()
+            if first:
+                logger.error(
+                    f"[EarthMC] GET {path} → HTTP {status}"
+                    f"（{text[:120].strip()}）：API key 无效或未生效，"
+                    "请在插件配置更新 api_key（游戏内 /api key create）后重载"
+                )
+            else:
+                logger.debug(
+                    f"[EarthMC] GET {path} → HTTP {status}：key 仍然无效"
+                )
+            return None
+        if status >= 400:
+            logger.warning(f"[EarthMC] GET {path} → HTTP {status}: {text[:100]} "
+                           f"({_key_hint()})")
+            return None
+        _note_auth_ok()
+        _cache[path] = (data, _time.time())
+        return data
     except Exception as e:
         logger.error(f"[EarthMC] GET {path} → {e}")
         return None
@@ -160,23 +187,22 @@ async def check_api_key() -> tuple[str, str]:
     if not _API_KEY:
         return "no_key", ""
     try:
-        session = await _get_session()
-        async with session.post(
-            f"{BASE_URL}/mcmmo-top",
-            json={"query": ["FISHING"], "key": _API_KEY},
-            headers=_headers(),
-        ) as resp:
-            text = (await resp.text())[:160].strip()
-            if resp.status == 200:
-                _note_auth_ok()
-                return "ok", text
-            if resp.status == 429:
-                _note_auth_ok()
-                return "rate_limited", text
-            if resp.status in (401, 403):
-                _note_auth_error()
-                return "invalid", text
-            return "error", f"HTTP {resp.status} {text}".strip()
+        status, _, text = await _request("POST", "/mcmmo-top",
+                                         {"query": ["FISHING"]})
+        text = (text or "")[:160].strip()
+        if status == 200:
+            _note_auth_ok()
+            return "ok", text
+        if status == 429:
+            _note_auth_ok()
+            return "rate_limited", text
+        if status in (401, 403):
+            # 重试后仍报「未携带 key」= 节点未完成上线，不能判成 key 无效
+            if _TRANSIENT_401 in text.lower():
+                return "error", f"HTTP {status} {text}".strip()
+            _note_auth_error()
+            return "invalid", text
+        return "error", f"HTTP {status} {text}".strip()
     except Exception as e:  # noqa: BLE001
         return "error", f"{type(e).__name__}: {e}"[:160]
 
@@ -185,30 +211,26 @@ async def post(path: str, body: dict) -> dict | list | None:
     if not _ensure_key():
         return None
     try:
-        session = await _get_session()
-        async with session.post(f"{BASE_URL}{path}", json=body,
-                                headers=_headers()) as resp:
-            if resp.status in (401, 403):
-                first = _note_auth_error()
-                text = await resp.text()
-                if first:
-                    logger.error(
-                        f"[EarthMC] POST {path} → HTTP {resp.status}"
-                        f"（{text[:120].strip()}）：API key 无效或未生效，"
-                        "请在插件配置更新 api_key（游戏内 /api key create）后重载"
-                    )
-                else:
-                    logger.debug(
-                        f"[EarthMC] POST {path} → HTTP {resp.status}：key 仍然无效"
-                    )
-                return None
-            if resp.status >= 400:
-                text = await resp.text()
-                logger.warning(f"[EarthMC] POST {path} → HTTP {resp.status}: {text[:100]} "
-                               f"({_key_hint()})")
-                return None
-            _note_auth_ok()
-            return await resp.json(content_type=None)
+        status, data, text = await _request("POST", path, body)
+        if status in (401, 403):
+            first = _note_auth_error()
+            if first:
+                logger.error(
+                    f"[EarthMC] POST {path} → HTTP {status}"
+                    f"（{text[:120].strip()}）：API key 无效或未生效，"
+                    "请在插件配置更新 api_key（游戏内 /api key create）后重载"
+                )
+            else:
+                logger.debug(
+                    f"[EarthMC] POST {path} → HTTP {status}：key 仍然无效"
+                )
+            return None
+        if status >= 400:
+            logger.warning(f"[EarthMC] POST {path} → HTTP {status}: {text[:100]} "
+                           f"({_key_hint()})")
+            return None
+        _note_auth_ok()
+        return data
     except Exception as e:
         logger.error(f"[EarthMC] POST {path} → {e}")
         return None

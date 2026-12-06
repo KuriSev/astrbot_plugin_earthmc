@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from astrbot.core.agent.tool import FunctionTool
 from astrbot.core.astr_agent_context import AstrAgentContext
 
-from ..core.api import get_api_key, post
+from ..core.api import has_api_key, post
 
 _mcmmo_cache: dict[str, tuple[float, list]] = {}  # 技能 → (时间戳, 条目)，避免频繁命中限流
 
@@ -63,16 +63,15 @@ async def _get_mcmmo_entries(skill: str) -> tuple[list, str]:
         return [], (f"❌ 未知 mcMMO 技能「{skill or '?'}」。\n"
                     "可用技能: " + "/".join(MCMMO_SKILLS_EN) +
                     "\n支持中文名，如 钓鱼/挖矿/剑/炼金/总等级。")
-    key = get_api_key()
-    if not key:
+    if not has_api_key():
         return [], ("❌ 无法获取排行榜：EarthMC API 密钥未配置。\n"
                     "游戏内 /api key create 获取后，填入插件配置的 api_key 并重载。")
     now = datetime.now(timezone.utc).timestamp()
     cached = _mcmmo_cache.get(canonical)
     if cached and now - cached[0] < 180:
         return cached[1], ""
-    # 文档：POST /mcmmo-top，body {"query": [技能大写], "key": "API_KEY"}
-    data = await post("/mcmmo-top", {"query": [canonical], "key": key})
+    # 文档：POST /mcmmo-top，body {"query": [技能大写]}，key 走 Authorization 头
+    data = await post("/mcmmo-top", {"query": [canonical]})
     if data is None:
         return [], ("⚠ 无法获取排行榜：接口限流或请求失败。\n"
                     "mcMMO-top 每个 key 每 2 分钟限 1 次，请稍等 2 分钟再试。")

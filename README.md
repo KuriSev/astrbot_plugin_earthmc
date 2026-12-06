@@ -3,7 +3,7 @@
 # 🗺️ AstrBot 插件：EarthMC
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.0-27a7d8)](https://github.com/AstrBotDevs/AstrBot)
-[![Version](https://img.shields.io/badge/version-v3.0.0-27a7d8)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v3.0.1-27a7d8)](CHANGELOG.md)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue)
 [![Stars](https://img.shields.io/github/stars/KuriSev/astrbot_plugin_earthmc?style=flat&color=e9b949)](https://github.com/KuriSev/astrbot_plugin_earthmc/stargazers)
@@ -135,6 +135,7 @@ WebUI → 插件管理 → EarthMC → 配置：
 | `watch_interval` | `20000` | 监控轮询间隔（毫秒） |
 | `town_check_interval` | `3` | 城镇变动每 N 次轮询检查一次 |
 | `ruins_alert_days` | `7` | 废墟推送窗口（天） |
+| `day_boundary_hour` | `19` | 每日结算点（新的一天）· 时（**UTC+8**）；服务器因夏令时/冬令时平移结算时间时改这里 |
 | `ruins_push_hour` | `18` | 每日推送时刻 · 时（**UTC+8**） |
 | `ruins_push_minute` | `0` | 每日推送时刻 · 分（**UTC+8**） |
 
@@ -144,7 +145,8 @@ WebUI → 插件管理 → EarthMC → 配置：
 ## 🏚 销城风险怎么算
 
 - EarthMC 的失活判定是**即时**的：最后一名可见居民 42 天未上线即达到失活条件。
-- 但「变废墟 / 转让城主」只在**每日结算点**执行：`最后一个居民 lastOnline + 42 天` 之后的第一个 **UTC 10:00（= UTC+8 18:00）**。
+- 但「变废墟 / 转让城主」只在**每日结算点**执行：`最后一个居民 lastOnline + 42 天` 之后的第一个 **UTC 11:00（= UTC+8 19:00）**。
+  这个时刻由配置 `day_boundary_hour = 19` 决定（2026-12 实测：75 个废墟里 57 个落在 19:00）。EarthMC 的「新的一天」按服务器本地时间固定，**夏令时/冬令时切换后会整体平移一小时**：11 月这次是推后到 19:00，次年夏令时开始若变回 18:00 就改回 `18`，改完重载插件。
 - 城主就是最后活跃的人 → 直接变废墟；否则**先转让城主**，城镇按最后一名活跃成员继续计时。
 - 城主信息查不到（API 未返回）时按「未知」处理，不预测转让，并标注「数据不可用」。
 - 关注列表以 **uuid** 存键，城镇改名不影响关注；每天到点推送窗口内的城镇，**推送前会强制刷新一次数据**，到点未成功推送不补发。
@@ -168,7 +170,7 @@ WebUI → 插件管理 → EarthMC → 配置：
 
 `api_key` 是 EarthMC 官方发放的身份凭据，本插件对它的处理方式如下：
 
-- **用途唯一**：只随请求发送给官方接口 `https://api.earthmc.net/v4/`——普通查询放在 `X-API-Key` 请求头，mcMMO 排行榜按接口要求放在请求体 `key` 字段。不用于任何其它用途。
+- **用途唯一**：只随请求发送给官方接口 `https://api.earthmc.net/v4/`，统一放在 `Authorization: Bearer <key>` 请求头（官方 2026-11-19 起唯一支持的格式）。不用于任何其它用途。
 - **仅存本地**：保存在 AstrBot 的插件配置文件（`data/config/astrbot_plugin_earthmc_config.json`）中，与其它插件配置一样留在你自己的服务器上；插件不会把它写入聊天记录、插件数据目录或任何日志文件。
 - **不会外流**：插件代码中没有任何统计、上报、遥测或第三方回传逻辑，不会把 key 发送到 EarthMC 官方以外的任何地址。
 - **日志脱敏**：接口报错时日志只打印掩码形式（`前4位…后4位`），不输出完整 key。
